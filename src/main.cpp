@@ -21,22 +21,27 @@ namespace start_position {
     // 0,0,0 is center of field, facing away from driver
 }
 
-namespace display {
-    // Screen only. The link is still checked and a stale pose still stops
-    // auton motions, these just hide the readouts
-    constexpr bool kShowLink = false;          // "LINK: ok/BAD  age" line
-    constexpr bool kShowNoPoseFrames = false;  // "NO POSE FRAMES" error
+// Where the screen's RESET POSE button puts the robot
+namespace bench_reset {
+    constexpr float kX = 0;
+    constexpr float kY = 0;
+    constexpr float kH = 0;
 }
 
-// pause the screen task while the auton selector is active
 namespace {
-    volatile bool selectorActive = false;
+    // Runs on whichever loop owns the link, never the screen task
+    void servePoseReset() {
+        if (!screen::takePoseReset()) return;
 
-    // Set once in initialize() and never cleared.
-    const char* volatile initFault = nullptr;
+        // setPose blocks for up to 250ms; don't let the motors hold their
+        // last command for all of it
+        driveOutput.setLeft(0);
+        driveOutput.setRight(0);
 
-    // Why the last routine stopped, or nullptr.
-    const char* volatile runFault = nullptr;
+        // A deliberate tap overrides a latched fault that would make setPose refuse
+        drivetrain.clearFault();
+        screen::poseResetDone(drivetrain.setPose(bench_reset::kX, bench_reset::kY, bench_reset::kH));
+    }
 
     const char* reasonFor(gflib::MotionStatus st) {
         switch (st) {
@@ -51,8 +56,7 @@ namespace {
         switch (st) {
             case gflib::MotionStatus::Running:       return gflib::MotionState::Running;
             case gflib::MotionStatus::Settled:       return gflib::MotionState::Settled;
-            // Reaching a chain radius is a real exit, not a failure, and the
-            // wire has no separate word for it.
+            // Reaching a chain radius is a real exit; the wire has no word for it
             case gflib::MotionStatus::EarlyExit:     return gflib::MotionState::Settled;
             case gflib::MotionStatus::TimedOut:      return gflib::MotionState::TimedOut;
             case gflib::MotionStatus::Cancelled:     return gflib::MotionState::Cancelled;
@@ -61,11 +65,8 @@ namespace {
         return gflib::MotionState::Idle;
     }
 
-    // Reports how the routine actually ended.
-    //
-    // Before this the wire only ever moved between Running and Idle, so a
-    // routine that died on a stale pose was indistinguishable from one that
-    // finished. Settled, TimedOut and PoseUnhealthy now reach the pod.
+    // Tells the pod how the routine ended, so dying on a stale pose doesn't
+    // look the same as finishing
     struct ReportOnExit {
         ~ReportOnExit() {
             statusHook.setMotionState(drivetrain.faulted()
@@ -82,94 +83,56 @@ void skills();
 
 // initialize function. This is the first function that runs when the program starts
 void initialize() {
-    // Every blocking gflib call now services the link between its own ticks,
-    // so the pod keeps hearing from us during a motion instead of going quiet
-    // for the whole of it
+    // Lets every blocking gflib call keep answering the pod mid-motion
     drivetrain.setServiceHook(&statusHook);
 
-    // Wait for pose frames to start ariving
+    // Wait for pose frames to start arriving
     if (!link::kPodFitted) {
-        initFault = "NO POD FITTED - auton will not drive";
+        screen::setInitFault("NO POD FITTED - auton will not drive");
+    } else if (!podLink.begin()) {
+        screen::setInitFault("RS-485 PORT FAILED - check ports::RS485");
     } else if (!drivetrain.begin(tune::kLinkBeginTimeoutMs)) {
-        initFault = "NO POSE FRAMES - check the pod and the RS-485 wiring";
+        screen::setInitFault("NO POSE FRAMES - check the pod and the RS-485 wiring");
+    } else {
+        screen::setInitFault(nullptr);
     }
 
-    // autonomous() calls initialize() again to retry the link, and each call
-    // used to start another screen task that never stopped.
-    static bool screenStarted = false;
-    if (screenStarted) return;
-    screenStarted = true;
-
-    // thread for brain screen and position logging
-    pros::Task screenTask([&]() {
-        while (true) {
-            if (selectorActive) {
-                pros::delay(50);
-                continue;
-            }
-            // A copy, not the live objects
-            const hal::PoseSnapshot snap = hal::readSnapshot();
-            const gflib::Pose p = snap.pose;
-
-            pros::screen::erase();          // clear whole screen
-            map::drawField();               // static field
-            map::drawRobot(p);              // live robot
-            // numeric readout on the left side
-            pros::screen::set_pen(pros::Color::white);
-            pros::screen::print(pros::E_TEXT_MEDIUM, 1, "X: %.1f", p.x);
-            pros::screen::print(pros::E_TEXT_MEDIUM, 2, "Y: %.1f", p.y);
-            pros::screen::print(pros::E_TEXT_MEDIUM, 3, "H: %.1f", p.thetaDeg);
-
-            // Link health, because a stale pose looks exactly like a
-            // stationary robot on a map
-            if (display::kShowLink) {
-                pros::screen::print(pros::E_TEXT_MEDIUM, 4, "LINK: %s  age %lums",
-                                    snap.healthy ? "ok " : "BAD",
-                                    static_cast<unsigned long>(snap.ageMs));
-            }
-
-            if (runFault != nullptr) {
-                pros::screen::set_pen(pros::Color::red);
-                pros::screen::print(pros::E_TEXT_MEDIUM, 6, "%s", runFault);
-            }
-            if (display::kShowNoPoseFrames && initFault != nullptr) {
-                pros::screen::set_pen(pros::Color::red);
-                pros::screen::print(pros::E_TEXT_MEDIUM, 7, "%s", initFault);
-            }
-
-            // Pixel coordinates, left of the map, which starts at x 250
-            pros::screen::set_pen(pros::Color::green);
-            pros::screen::print(pros::E_TEXT_MEDIUM, 5, 215, "Gaelforce");
-            // delay to save resources
-            pros::delay(50);
-        }
-    });
+    screen::start();
 }
 
-void disabled() {} //runs when robot is disabled
+// runs when robot is disabled. Keeps the link serviced so the pod sees
+// kDisabled and the screen's pose stays fresh
+void disabled() {
+    while (true) {
+        link::service();
+        servePoseReset();
+        pros::delay(tune::kServiceMs);
+    }
+}
 
 //runs after initialize if connected to competition control
 void competition_initialize() {
-    selectorActive = true;
+    screen::pause(true);
     mode::runSelector();
-    selectorActive = false;
+    screen::pause(false);
 }
 
 //auton
 void autonomous() {
-    // Enabling kills competition_initialize() mid selector, before it can
-    // clear this, which would leave the screen task paused all match.
-    selectorActive = false;
+    // Enabling can kill competition_initialize() before it unpauses
+    screen::pause(false);
 
+    // A tap left over from disabled must not reseed mid routine
+    screen::takePoseReset();
+
+    // Retry the link in case the pod came up late
     for (int i = 0; i < 3; ++i) {
         initialize();
         pros::delay(50);
         link::service();
     }
     drivetrain.clearFault();
-
-    // Only this run's message.
-    runFault = nullptr;
+    screen::setRunFault(nullptr);
 
     switch (mode::selected) {
         case mode::Auton::MATCH_LEFT:  matchLeft();  break;
@@ -187,7 +150,7 @@ void autonomous() {
         if (at == 0) std::snprintf(buf, sizeof(buf), "%s (pose set)", why);
         else         std::snprintf(buf, sizeof(buf), "%s at motion %lu",
                                    why, static_cast<unsigned long>(at));
-        runFault = buf;
+        screen::setRunFault(buf);
     }
 }
 
@@ -197,11 +160,10 @@ using gflib::operator""_r;
 void routine(gflib::real x, gflib::real y, gflib::real h) {
     ReportOnExit reportWhenDone;
 
-    // Parked, waiting for the pod to echo the reset.
+    // Parked while the pod echoes the reset, then one Running for the drive
     statusHook.setMotionState(gflib::MotionState::Idle);
     drivetrain.setPose(x, y, h);
 
-    // One Running for the whole driving stretch.
     statusHook.setMotionState(gflib::MotionState::Running);
     drivetrain.moveToPoint(-48.0_r, -24.0_r, 2000, 8.0_r);   // chained
     drivetrain.moveToPoint(-24.0_r, -12.0_r, 2000);          // ends the chain
@@ -217,8 +179,7 @@ void skills()     { routine(start_position::s_X, start_position::s_Y, start_posi
 
 //driver control
 void opcontrol() {
-    // Same as autonomous(): the selector may have been killed before a tap.
-    selectorActive = false;
+    screen::pause(false);   // same as autonomous()
 
     drivetrain.clearFault();
     statusHook.setMotionState(gflib::MotionState::Idle);
@@ -226,8 +187,9 @@ void opcontrol() {
     uint32_t lastDriveMs = pros::millis();
 
     while (true) {
-        // The link is polled far faster than the drive is commanded.
+        // The link is polled far faster than the drive is commanded
         link::service();
+        servePoseReset();
 
         const uint32_t now = pros::millis();
         if (now - lastDriveMs >= tune::kLoopMs) {

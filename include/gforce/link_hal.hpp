@@ -1,6 +1,6 @@
 #pragma once
 #include "main.h"
-#include "pros/serial.hpp"   // not pulled in by api.h; generic serial lives in apix
+#include "pros/serial.h"   // generic serial lives in apix, not api.h
 #include "gflib/drivetrain.hpp"
 #include "gflib/hal.hpp"
 #include "gflib/link.hpp"
@@ -17,6 +17,19 @@ struct PoseSnapshot {
     gflib::Pose pose{};
     bool healthy = false;
     uint32_t ageMs = 0;
+
+    // For the diagnostics page
+    bool haveReport = false;
+    gflib::PoseReport report{};
+    gflib::LinkStats stats{};
+    bool bootIdChanged = false;
+    bool poseSetPending = false;
+
+    // What the reply guard has been doing
+    uint32_t repliesSent = 0;
+    uint32_t declinedLate = 0;
+    uint32_t writesRefused = 0;
+    int32_t lastLateMs = 0;
 };
 
 void publishSnapshot(const PoseSnapshot& s);
@@ -33,7 +46,12 @@ class V5Clock : public gflib::IClock {
 // else -- see ports::RS485.
 class V5Serial : public gflib::IByteStream {
     public:
-        explicit V5Serial(std::uint8_t port);
+        // Records the port only: enabling it during static init, before the
+        // kernel is up, is a data abort
+        explicit V5Serial(std::uint8_t port) : port_(port) {}
+
+        // Claims the port and sets the baud. Until then read/write move nothing
+        bool begin();
 
         size_t read(uint8_t* dst, size_t cap) override;
 
@@ -47,7 +65,8 @@ class V5Serial : public gflib::IByteStream {
         size_t write(const uint8_t* src, size_t len) override;
 
     private:
-        pros::Serial serial_;
+        std::uint8_t port_;
+        bool enabled_ = false;
 };
 
 // Stands in for V5Serial while no pod is fitted. Nothing ever arrives, so the
@@ -55,6 +74,7 @@ class V5Serial : public gflib::IByteStream {
 // motion faults on an unhealthy pose rather than steering on a blank one
 class NullStream : public gflib::IByteStream {
     public:
+        bool begin() { return true; }
         size_t read(uint8_t*, size_t) override { return 0; }
         size_t write(const uint8_t*, size_t) override { return 0; }
 };
@@ -118,6 +138,35 @@ class BrainStatusHook : public gflib::IServiceHook {
         const V5Drive& drive_;
         uint32_t guardMs_;
         gflib::MotionState state_ = gflib::MotionState::Idle;
+
+        // The report last answered, by pod timestamp. The guard spans two
+        // service slices, so without this a report could get a second reply
+        // that lands in the pod's next tick
+        uint32_t repliedToMs_ = 0;
+        bool haveReplied_ = false;
+
+        // Diagnostics. A late report counts once, not once per slice
+        uint32_t repliesSent_ = 0;
+        uint32_t declinedLate_ = 0;
+        uint32_t writesRefused_ = 0;
+        int32_t lastLateMs_ = 0;
+        uint32_t lateCountedMs_ = 0;
+        bool haveLateCounted_ = false;
+
+        // How much later this report is than the fastest recent one.
+        // Updates the running minimum as it goes
+        int32_t lateMs(uint32_t nowMs);
+
+        // Arrival minus pod stamp is constant apart from delivery delay, so
+        // its minimum is a good tick's delay. Windowed because the crystals
+        // drift ~0.1ms/s and an all-time minimum goes stale
+        static constexpr uint32_t kOffsetWindowMs = 1000;
+        uint32_t minOffsetMs_ = 0;
+        uint32_t prevMinOffsetMs_ = 0;
+        bool haveMinOffset_ = false;
+        bool havePrevMinOffset_ = false;
+        uint32_t windowStartMs_ = 0;
+        uint16_t bootId_ = 0;
 };
 
 }  // namespace hal

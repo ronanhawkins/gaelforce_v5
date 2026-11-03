@@ -23,9 +23,9 @@ namespace tune {
     // top of its next frame -- flat counters for minutes, then a burst
     constexpr uint32_t kServiceMs = 2;
 
-    // The pose frame takes 2.43ms of the pod's 8ms window to arrive and the
-    // 23-byte reply needs 1.0ms, so a status is worth sending for roughly
-    // 4.5ms after it lands. 3ms leaves room for one missed service slice
+    // How much later than the fastest recent report one may be and still get
+    // a reply. Must cover the 2ms service grid plus 1ms of millis
+    // rounding, or the top of each clock-drift cycle trips kLinkDegraded
     constexpr uint32_t kStatusGuardMs = 3;
 
     // Frames must be flowing before anything drives. There is no local
@@ -37,16 +37,16 @@ namespace tune {
 // references to the ones above it, and they all live in one translation unit
 // so that order is defined rather than a static-init race
 extern hal::V5Clock brainClock;
-extern hal::NullStream podLink;
+extern hal::V5Serial podLink;
 extern hal::V5Drive driveOutput;
 extern gflib::LinkPoseSource poseSource;
 extern gflib::Drivetrain drivetrain;
 extern hal::BrainStatusHook statusHook;
 
 namespace link {
-    // The pod is off the robot for now. With it false, initialize() stops
-    // waiting kLinkBeginTimeoutMs for frames that will never come
-    constexpr bool kPodFitted = false;
+    // False skips the wait for frames in initialize(). Pair with a
+    // NullStream podLink
+    constexpr bool kPodFitted = true;
 
     // One poll of the link plus a guarded reply. For loops this code owns;
     // Drivetrain does the same thing itself between control ticks

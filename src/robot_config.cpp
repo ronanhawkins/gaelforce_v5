@@ -17,9 +17,9 @@ namespace ports {
 	constexpr int RIGHT_4 = 9;
 	constexpr int RIGHT_5 = -10;
 
-	// No RS-485 port while the pod is off the robot. When it goes back on it
-	// needs a port of its own: pros::Serial takes the port off the
-	// smart-device protocol entirely, so nothing else may share it.
+	// RS-485 to the sensor pod. Generic serial takes the port off the
+	// smart-device protocol, so nothing else may share it
+	constexpr int RS485 = 18;
 
 	// Three-wire port
 	constexpr char SOLENOID = 'E';
@@ -38,9 +38,8 @@ pros::adi::DigitalOut solenoid(ports::SOLENOID, false);
 // LINK TO SENSOR POD
 
 hal::V5Clock brainClock;
-// hal::V5Serial podLink(ports::RS485) once the pod is back, and flip
-// link::kPodFitted
-hal::NullStream podLink;
+// hal::NullStream here, and link::kPodFitted false, to run without the pod
+hal::V5Serial podLink(ports::RS485);
 hal::V5Drive driveOutput(leftMotors, rightMotors);
 
 namespace {

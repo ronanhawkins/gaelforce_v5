@@ -28,6 +28,41 @@ namespace map {
         }
     }
 
+    // The robot as last drawn, so it can be painted out
+    static bool robotDrawn = false;
+    static int lastSx, lastSy, lastHx, lastHy;
+
+    static void robotPixels(const gflib::Pose& pose, int& sx, int& sy, int& hx, int& hy) {
+        fieldToScreen(pose.x, pose.y, sx, sy);
+        double r = pose.thetaDeg * M_PI / 180.0;
+        hx = sx + (int)(14 * std::sin(r));
+        hy = sy - (int)(14 * std::cos(r));
+    }
+
+    void invalidate() { robotDrawn = false; }
+
+    void updateRobot(const gflib::Pose& pose) {
+        int sx, sy, hx, hy;
+        robotPixels(pose, sx, sy, hx, hy);
+        if (robotDrawn && sx == lastSx && sy == lastSy && hx == lastHx && hy == lastHy) return;
+
+        // Paint the old robot out and restore the grid under it, rather than
+        // clearing the map, so nothing flashes
+        if (robotDrawn) {
+            pros::screen::set_pen(pros::Color::black);
+            pros::screen::fill_circle(lastSx, lastSy, 5);
+            pros::screen::draw_line(lastSx, lastSy, lastHx, lastHy);
+        }
+        drawField();
+
+        pros::screen::set_pen(pros::Color::red);
+        pros::screen::fill_circle(sx, sy, 5);
+        pros::screen::draw_line(sx, sy, hx, hy);
+
+        lastSx = sx; lastSy = sy; lastHx = hx; lastHy = hy;
+        robotDrawn = true;
+    }
+
     void drawRobot(const gflib::Pose& pose) {
         int sx, sy;
         fieldToScreen(pose.x, pose.y, sx, sy);
