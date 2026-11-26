@@ -20,20 +20,20 @@ namespace {
     // Layout. The map sits right of x 250, stop everything before then
     constexpr int kTextX = 5;
     constexpr int kTextRight = 243;
-    constexpr int kRowY[] = {4, 26, 48, 70};
+    constexpr int kRowY[] = {4, 26, 48, 70, 92};
     constexpr int kRowH = 22;
-    constexpr int kFaultY = 92;
+    constexpr int kFaultY = 114;
 
     constexpr int kResetX0 = 10;
-    constexpr int kResetY0 = 110;
+    constexpr int kResetY0 = 130;
     constexpr int kResetX1 = 200;
-    constexpr int kResetY1 = 152;
+    constexpr int kResetY1 = 165;
 
     constexpr int kLogoX = 5;
     constexpr int kLogoY = 169;
 
     constexpr int kDiagRowH = 15;
-    constexpr int kDiagRows = 10;
+    constexpr int kDiagRows = 11;
     constexpr int kDiagRightX = 248;
 
     constexpr uint32_t kFrameMs = 50;
@@ -94,6 +94,11 @@ namespace {
     const char* okBad(bool b) { return b ? "ok" : "BAD"; }
     unsigned long ul(uint32_t v) { return static_cast<unsigned long>(v); }
 
+    // A dead IMU must not read as a level robot
+    bool tiltValid(const hal::PoseSnapshot& s) {
+        return s.haveReport && (s.report.flags & gflib::PoseFlags::kImuOk);
+    }
+
     // Tapping the logo steps through the pages in this order
     enum class Page { Main, Kenneth, Diag, Logo };
 
@@ -135,7 +140,12 @@ namespace {
         left[7].show(w, "pod rebooted %s  set pending %s",
                      yesNo(snap.bootIdChanged), yesNo(snap.poseSetPending));
         left[8].show(w, "battery %.0f%%", pros::battery::get_capacity());
-        left[9].show(pros::Color::red, "%s", fault != nullptr ? fault : "");
+        if (tiltValid(snap)) {
+            left[9].show(w, "tip %.1f deg  %.0f d/s", r.tiltDegrees, r.tiltRateDegPerSec);
+        } else {
+            left[9].show(w, "tip no imu");
+        }
+        left[10].show(pros::Color::red, "%s", fault != nullptr ? fault : "");
 
         right[0].show(w, "frames %lu  (%lu/s)", ul(st.framesDecoded), ul(framesPerSec));
         right[1].show(w, "crc %lu  resync %lu", ul(st.crcErrors), ul(st.resyncBytes));
@@ -154,10 +164,11 @@ namespace {
     // once per full repaint and each readout repaints only its own area
     void run() {
         TextRow rowX = mainRow(0), rowY = mainRow(1), rowH = mainRow(2), rowLink = mainRow(3);
+        TextRow rowTip = mainRow(4);
         TextRow rowFault{0, kFaultY, kTextRight, kResetY0 - 2, pros::E_TEXT_SMALL};
         // Inside the button's frame, which is never cleared
         TextRow rowReset{kResetX0 + 1, kResetY0 + 1, kResetX1 - 1, kResetY1 - 1,
-                         pros::E_TEXT_MEDIUM, 11, 11};
+                         pros::E_TEXT_MEDIUM, 11, 8};
         TextRow diagL[kDiagRows], diagR[kDiagRows];
         for (int i = 0; i < kDiagRows; ++i) {
             diagL[i] = diagRow(0, kTextRight, i);
@@ -168,6 +179,7 @@ namespace {
         bool repaint = true;
         bool lastHealthy = false;
         uint32_t linkRowMs = 0;
+        uint32_t tipRowMs = 0;
         uint32_t slowTextMs = 0;
         int32_t lastPresses = -1;
 
@@ -210,7 +222,7 @@ namespace {
                     pros::screen::set_pen(pros::Color::white);
                     pros::screen::draw_rect(kResetX0, kResetY0, kResetX1, kResetY1);
                 }
-                for (TextRow* r : {&rowX, &rowY, &rowH, &rowLink, &rowFault, &rowReset}) {
+                for (TextRow* r : {&rowX, &rowY, &rowH, &rowLink, &rowTip, &rowFault, &rowReset}) {
                     r->invalidate();
                 }
                 for (int i = 0; i < kDiagRows; ++i) {
@@ -258,6 +270,16 @@ namespace {
                                  snap.healthy ? "ok " : "BAD", ul(snap.ageMs));
                     lastHealthy = snap.healthy;
                     linkRowMs = now;
+                }
+
+                if (!rowTip.valid || now - tipRowMs >= kLinkRowMs) {
+                    if (tiltValid(snap)) {
+                        rowTip.show(pros::Color::white, "TIP: %.1f  %.0f d/s",
+                                    snap.report.tiltDegrees, snap.report.tiltRateDegPerSec);
+                    } else {
+                        rowTip.show(pros::Color::white, "TIP: no imu");
+                    }
+                    tipRowMs = now;
                 }
             }
 

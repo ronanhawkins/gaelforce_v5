@@ -21,12 +21,14 @@ namespace tune {
     // instead of beating against the control tick. A 10ms poll would drift in
     // phase against the pod's own 10ms and the reply would eventually land on
     // top of its next frame -- flat counters for minutes, then a burst
-    constexpr uint32_t kServiceMs = 2;
+    // 1ms, not 2: the reply's delay sweeps the whole grid as the clocks drift,
+    // and at 2ms the late end of each cycle ran into the pod's next frame
+    constexpr uint32_t kServiceMs = 1;
 
     // How much later than the fastest recent report one may be and still get
-    // a reply. Must cover the 2ms service grid plus 1ms of millis
+    // a reply. Must cover the 1ms service grid plus 1ms of millis
     // rounding, or the top of each clock-drift cycle trips kLinkDegraded
-    constexpr uint32_t kStatusGuardMs = 3;
+    constexpr uint32_t kStatusGuardMs = 2;
 
     // Frames must be flowing before anything drives. There is no local
     // odometry to fall back on
